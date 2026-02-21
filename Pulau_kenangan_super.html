@@ -1,0 +1,533 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Pulau Kenangan — Super (Thifah)</title>
+<style>
+  :root{--sky:#73c0ff;--sea:#3aa0d6;--sand:#f2d48b;--land:#3fb24a;--player:#8b50ff}
+  html,body{height:100%;margin:0;font-family:system-ui,monospace;background:var(--sky)}
+  #ui{display:flex;gap:10px;align-items:center;padding:8px;max-width:1200px;margin:0 auto}
+  #title{font-weight:700;color:#072c40}
+  button{background:#ffd57e;border:none;padding:8px 10px;border-radius:8px;cursor:pointer}
+  #canvasWrap{max-width:1200px;margin:8px auto}
+  canvas{display:block;width:100%;height:72vh;border-radius:10px;box-shadow:0 12px 40px rgba(0,0,0,.35)}
+  .hud{display:flex;gap:10px;align-items:center;margin:8px auto;max-width:1200px}
+  .hud>div{background:rgba(255,255,255,0.06);padding:8px 10px;border-radius:8px;color:#022}
+  .quest-log{position:fixed;right:14px;top:96px;width:300px;background:rgba(0,0,0,0.5);color:#fff;padding:10px;border-radius:10px;font-size:13px;z-index:40}
+  .minimap{position:fixed;right:14px;bottom:14px;width:160px;height:110px;background:rgba(255,255,255,0.05);border-radius:8px;overflow:hidden;z-index:40}
+  .hint{position:fixed;left:14px;top:96px;background:rgba(0,0,0,0.45);color:#fff;padding:8px;border-radius:8px;z-index:40}
+  .touch-joy{position:fixed;left:14px;bottom:14px;width:120px;height:120px;border-radius:999px;background:rgba(0,0,0,0.12);display:none;align-items:center;justify-content:center;z-index:50}
+  .joy-knob{width:50px;height:50px;border-radius:999px;background:rgba(255,255,255,0.18)}
+  @media (max-width:720px){ .touch-joy{display:flex} .quest-log{display:none} }
+  .dialogBox{position:fixed;left:50%;transform:translateX(-50%);bottom:18px;width:92%;max-width:720px;background:rgba(0,0,0,0.76);color:#fff;padding:12px;border-radius:12px;z-index:60}
+  .dialogTitle{font-weight:700;margin-bottom:6px}
+  .option{background:#ffe066;color:#000;padding:8px;border-radius:8px;margin-top:8px;cursor:pointer}
+  .small{font-size:13px;color:#dfeffd}
+  .controls-row{display:flex;gap:8px;align-items:center}
+  .toggle{padding:6px 8px;border-radius:8px;background:#fff;color:#000;cursor:pointer}
+</style>
+</head>
+<body>
+  <div id="ui">
+    <div id="title">Pulau Kenangan — Super</div>
+    <div style="margin-left:auto" class="controls-row">
+      <button id="saveBtn">Save</button>
+      <button id="loadBtn">Load</button>
+      <button id="exportBtn">Export HTML</button>
+      <div class="toggle" id="perfToggle">Mode: Normal</div>
+    </div>
+  </div>
+
+  <div id="canvasWrap"><canvas id="gameCanvas" tabindex="0"></canvas></div>
+
+  <div class="hud" style="max-width:1200px;margin:0 auto">
+    <div id="score">Skor: 0</div>
+    <div id="shellsCount">Kerang: 0/12</div>
+    <div id="msg" class="small">Dekat NPC tekan [Space] / tap untuk ngobrol</div>
+  </div>
+
+  <div class="quest-log" id="questLog"><strong>Quest Log</strong><div id="qlist" style="margin-top:8px"></div></div>
+  <div class="minimap" id="minimap"><canvas id="miniCanvas" width="160" height="110" style="width:160px;height:110px"></canvas></div>
+  <div class="hint" id="hint">Area: Pantai</div>
+
+  <div class="touch-joy" id="joy"><div class="joy-knob" id="knob"></div></div>
+
+  <div id="dialogContainer" style="display:none" class="dialogBox">
+    <div class="dialogTitle" id="dialogTitle"></div>
+    <div id="dialogText" style="line-height:1.3"></div>
+    <div id="dialogOptions" style="margin-top:8px"></div>
+  </div>
+
+<script>
+/* Pulau Kenangan — Super (All features)
+   - Missions per NPC, music, fx, save/load/export, perf toggle
+   - Shapes only (no external assets)
+*/
+
+// Basic canvas & sizing
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const miniCanvas = document.getElementById('miniCanvas');
+const mctx = miniCanvas.getContext('2d');
+const DPR = Math.max(1, window.devicePixelRatio || 1);
+
+const MAP_W = 4200, MAP_H = 2000;
+let V_W = 1000, V_H = 640;
+function fitCanvas(){
+  const maxWidth = Math.min(window.innerWidth - 16, 1200);
+  const height = Math.max(window.innerHeight * 0.68, 420);
+  canvas.style.width = maxWidth + 'px';
+  canvas.style.height = height + 'px';
+  canvas.width = Math.floor(maxWidth * DPR);
+  canvas.height = Math.floor(height * DPR);
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  V_W = maxWidth; V_H = height;
+}
+window.addEventListener('resize', fitCanvas);
+fitCanvas();
+canvas.focus();
+
+// Player Thifah
+const player = { x: 300, y: 900, r: 28, speed: 260, name: 'Thifah' };
+// Camera
+const camera = { x: 0, y: 0 };
+
+// State
+const state = { npcs: [], shells: [], particles: [], quests: [], keys: {}, lastTime: 0, score: 0, shellsCollected: 0, perf:'normal' };
+
+// Draw helpers
+function drawCircle(x,y,r,fill){ ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.fillStyle=fill; ctx.fill(); }
+function drawRect(x,y,w,h,fill,round=0){ if(round>0){ roundRect(ctx,x,y,w,h,round,fill);} else { ctx.fillStyle=fill; ctx.fillRect(x,y,w,h);} }
+function roundRect(ctx,x,y,w,h,r,fill){ ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath(); ctx.fillStyle=fill; ctx.fill(); }
+function drawTriangle(x,y,w,h,fill){ ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(x-w/2,y+h); ctx.lineTo(x+w/2,y+h); ctx.closePath(); ctx.fillStyle=fill; ctx.fill(); }
+function drawDiamond(x,y,s,fill,angle=0){ ctx.save(); ctx.translate(x,y); ctx.rotate(angle); ctx.beginPath(); ctx.moveTo(0,-s); ctx.lineTo(s,0); ctx.lineTo(0,s); ctx.lineTo(-s,0); ctx.closePath(); ctx.fillStyle=fill; ctx.fill(); ctx.restore(); }
+function rnd(a,b){ return a + Math.random()*(b-a); }
+const AREAS = [{name:'Pantai', yMin:700, yMax:1050},{name:'Hutan', yMin:1050, yMax:1450},{name:'Bukit', yMin:1450, yMax:1850}];
+function areaForY(y){ for(const a of AREAS) if(y>=a.yMin && y<=a.yMax) return a.name; return 'Pulau'; }
+
+// Sound: simple WebAudio music + fx
+const AudioCtx = window.AudioContext || window.webkitAudioContext;
+let audioCtx = null;
+function startMusic(){
+  if(audioCtx) return;
+  audioCtx = new AudioCtx();
+  // background gentle pad: 3 oscillators with low gain & slow LFO
+  const master = audioCtx.createGain(); master.gain.value = 0.06; master.connect(audioCtx.destination);
+  const freqs = [220, 330, 440];
+  freqs.forEach((f,i)=>{
+    const o = audioCtx.createOscillator();
+    o.type = 'sine';
+    o.frequency.value = f;
+    const g = audioCtx.createGain(); g.gain.value = 0.04;
+    // slow vibrato
+    const lfo = audioCtx.createOscillator(); lfo.frequency.value = 0.05 + i*0.01;
+    const lfg = audioCtx.createGain(); lfg.gain.value = 8 + i*2;
+    lfo.connect(lfg); lfg.connect(o.frequency);
+    o.connect(g); g.connect(master);
+    lfo.start(); o.start();
+  });
+}
+function shortBeep(freq=800, time=0.06){
+  if(!audioCtx) try{ startMusic(); }catch(e){return;}
+  const o = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  o.frequency.value = freq;
+  g.gain.value = 0.0001;
+  o.connect(g); g.connect(audioCtx.destination);
+  const now = audioCtx.currentTime;
+  g.gain.linearRampToValueAtTime(0.12, now + 0.005);
+  g.gain.exponentialRampToValueAtTime(0.001, now + time);
+  o.start(); o.stop(now + time + 0.02);
+}
+
+// World features
+const beach = { x: 1800, y: 700, w: 900, h: 340 };
+const trees = []; for(let i=0;i<22;i++) trees.push({ x: 1200 + Math.random()*2400, y: 620 + Math.random()*520, trunkH: 40 + Math.random()*30 });
+const hill = { x: 3200, y: 420, w: 660, h: 540 };
+
+// World generation: NPCs with unique quests
+function setupWorld(){
+  state.npcs = []; state.shells = []; state.particles = []; state.quests = []; state.score = 0; state.shellsCollected = 0;
+  const names = ['Mila','Reno','Sari','Bimo','Eka','Luna','Rafi','Nara','Gilang','Tasya'];
+  const colors = ['#ff6bcb','#6bffb5','#ffd56e','#6bb7ff','#ffa86b','#d86bff','#6bffd0','#ffb86b','#9b6bff','#6be0ff'];
+  for(let i=0;i<10;i++){
+    const x = rnd(500, MAP_W-500), y = rnd(800, MAP_H-220);
+    // each NPC has a unique quest: collect shells, visit hill, talk to someone, deliver item, etc.
+    const quest = makeUniqueQuest(i);
+    state.npcs.push({
+      id:i, name: names[i%names.length], x, y, r: 26, color: colors[i%colors.length],
+      dialog: makeDialog(names[i%names.length], quest), dialogStep:0, talking:false, talkTimer:0, quest: quest, questState: 'idle'
+    });
+  }
+  // shells
+  for(let i=0;i<24;i++){
+    state.shells.push({ id:i, x: 1800 + rnd(10,880), y: 700 + rnd(10,300), size: 7 + rnd(0,8), rot: rnd(0,Math.PI*2), taken:false });
+  }
+  // global initial quest example: collect 8 shells (but NPC quests may vary)
+  state.quests.push({ id:'g1', title:'Kumpulkan Kerang (Global)', desc:'Kumpulkan 8 kerang di pantai.', target:8, progress:0, complete:false });
+  updateQuestLog();
+}
+function makeUniqueQuest(i){
+  // variety by modulus
+  const id = 'npcq' + i;
+  const type = i % 5;
+  if(type === 0) return { id, type:'collect', title:'Cari 3 Kerang', target:3, progress:0, complete:false, reward:50 };
+  if(type === 1) return { id, type:'visit', title:'Kunjungi Bukit', x: hill.x + rnd(-80,80), y: hill.y, complete:false, reward:40 };
+  if(type === 2) return { id, type:'talk', title:'Salam ke temanku', targetNPC: (i+2)%10, complete:false, reward:30 };
+  if(type === 3) return { id, type:'deliver', title:'Kirim pesan (walk to NPC)', targetNPC: (i+3)%10, complete:false, reward:45 };
+  return { id, type:'collect', title:'Cari 5 Kerang', target:5, progress:0, complete:false, reward:70 };
+}
+function makeDialog(name, quest){
+  // talk text includes hint about quest
+  const qhint = quest ? (' (' + quest.title + ')') : '';
+  return [
+    { text:`Halo, aku ${name}.${qhint}`, options:[{t:'Halo!', r:'greet'},{t:'Ada apaan?', r:'ask'}] },
+    { text:`Kalau mau bantu, pilih jawaban. Aku butuh bantuan kecil.`, options:[{t:'Boleh, kasih tahu', r:'help'},{t:'Nanti ya', r:'later'}] },
+    { text:`Terima kasih. Semoga berhasil!`, options:[{t:'Siap!', r:'ok'},{t:'Gak janji', r:'nah'}] }
+  ];
+}
+
+// Joystick for mobile
+const joy = document.getElementById('joy'), knob = document.getElementById('knob');
+let joyVec = {x:0,y:0}, touchId = null;
+function initJoystick(){
+  function getCenter(){ const r = joy.getBoundingClientRect(); return {cx: r.left + r.width/2, cy: r.top + r.height/2, max: r.width/2 - 18}; }
+  joy.addEventListener('touchstart', e=>{ const t=e.changedTouches[0]; touchId=t.identifier; knob.style.transform='translate(0px,0px)'; e.preventDefault(); });
+  joy.addEventListener('touchmove', e=>{ for(const t of e.changedTouches){ if(t.identifier===touchId){ const c=getCenter(); let dx=t.clientX-c.cx; let dy=t.clientY-c.cy; const max=c.max; const len=Math.hypot(dx,dy); if(len>max){ dx=dx/len*max; dy=dy/len*max; } knob.style.transform=`translate(${dx}px,${dy}px)`; joyVec.x = dx/max; joyVec.y = dy/max; e.preventDefault(); } }});
+  joy.addEventListener('touchend', e=>{ for(const t of e.changedTouches){ if(t.identifier===touchId){ touchId=null; knob.style.transform='translate(0px,0px)'; joyVec.x=0; joyVec.y=0; e.preventDefault(); } }});
+}
+initJoystick();
+
+// Interaction & Dialog DOM
+const dialogContainer = document.getElementById('dialogContainer');
+const dialogTitle = document.getElementById('dialogTitle');
+const dialogText = document.getElementById('dialogText');
+const dialogOptions = document.getElementById('dialogOptions');
+function openDialog(npc){
+  dialogContainer.style.display = 'block';
+  dialogTitle.textContent = npc.name;
+  const step = npc.dialog[npc.dialogStep] || npc.dialog[0];
+  dialogText.textContent = step.text;
+  dialogOptions.innerHTML = '';
+  step.options.forEach(opt=>{
+    const el = document.createElement('div'); el.className='option'; el.textContent = opt.t;
+    el.onclick = ()=>{ handleDialogChoice(npc,opt.r); };
+    dialogOptions.appendChild(el);
+  });
+}
+function closeDialog(){ dialogContainer.style.display='none'; }
+function handleDialogChoice(npc, token){
+  // token controls behavior
+  if(token === 'help' || token === 'ok' || token === 'greet'){
+    // assign NPC quest if any
+    if(npc.quest && npc.quest.type && npc.quest.complete !== true && npc.quest.assigned !== true){
+      npc.quest.assigned = true;
+      state.quests.push(Object.assign({}, npc.quest));
+      showTemporaryMsg('Quest ditambahkan: '+npc.quest.title);
+      shortBeep(900,0.06);
+      updateQuestLog();
+    }
+    // small reward sometimes
+    if(npc.quest && npc.quest.type === 'talk'){ state.score += (npc.quest.reward||20); }
+  }
+  // advance dialog
+  npc.dialogStep = Math.min(npc.dialog.length - 1, npc.dialogStep + 1);
+  // refresh UI
+  openDialog(npc);
+}
+
+// Save / Load (localStorage)
+function saveGame(){
+  const data = { player:{x:player.x,y:player.y}, shellsCollected: state.shellsCollected, shells: state.shells.map(s=>({id:s.id,taken:!!s.taken})), quests: state.quests };
+  localStorage.setItem('pulau_kenangan_save', JSON.stringify(data));
+  showTemporaryMsg('Game disimpan.');
+}
+function loadGame(){
+  const raw = localStorage.getItem('pulau_kenangan_save');
+  if(!raw){ showTemporaryMsg('Tidak ada save.'); return; }
+  const d = JSON.parse(raw);
+  if(d.player){ player.x = d.player.x; player.y = d.player.y; }
+  state.shellsCollected = d.shellsCollected || 0;
+  if(Array.isArray(d.shells)){
+    for(const sd of d.shells){
+      const s = state.shells.find(x=>x.id===sd.id);
+      if(s) s.taken = !!sd.taken;
+    }
+  }
+  if(Array.isArray(d.quests)) state.quests = d.quests;
+  updateQuestLog();
+  showTemporaryMsg('Save dimuat.');
+}
+document.getElementById('saveBtn').addEventListener('click', saveGame);
+document.getElementById('loadBtn').addEventListener('click', loadGame);
+
+// Export HTML button (generate a blob of current file)
+document.getElementById('exportBtn').addEventListener('click', ()=>{
+  // provide a minimal wrapper export: current HTML with script embedded would be large;
+  // we export current page HTML source
+  const html = '<!doctype html>\\n' + document.documentElement.outerHTML;
+  const blob = new Blob([html], {type:'text/html'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href = url; a.download = 'pulau_kenangan_export.html'; a.click(); URL.revokeObjectURL(url);
+  showTemporaryMsg('File diekspor.');
+});
+
+// Performance toggle
+const perfToggle = document.getElementById('perfToggle');
+perfToggle.addEventListener('click', ()=>{
+  state.perf = (state.perf === 'normal') ? 'light' : 'normal';
+  perfToggle.textContent = 'Mode: ' + (state.perf === 'normal' ? 'Normal' : 'Ringan');
+  showTemporaryMsg('Mode ' + (state.perf === 'normal' ? 'Normal' : 'Ringan'));
+});
+
+// spawn particles helper
+function spawnPickup(x,y){
+  const count = (state.perf === 'light') ? 6 : 18;
+  for(let i=0;i<count;i++){
+    state.particles.push({ x, y, vx:(Math.random()-0.5)*180, vy:(Math.random()-0.7)*180, size:2+Math.random()*3, color:['#fff','#ffd57e','#9bffde'][Math.floor(Math.random()*3)], life:0.4+Math.random()*0.8 });
+  }
+  shortBeep(1000,0.05);
+}
+
+// Setup world (NPCs + shells + quests)
+function setupWorld(){
+  state.npcs = []; state.shells = []; state.particles = []; state.quests = []; state.score = 0; state.shellsCollected = 0;
+  // NPCs
+  const names = ['Mila','Reno','Sari','Bimo','Eka','Luna','Rafi','Nara','Gilang','Tasya'];
+  const colors = ['#ff6bcb','#6bffb5','#ffd56e','#6bb7ff','#ffa86b','#d86bff','#6bffd0','#ffb86b','#9b6bff','#6be0ff'];
+  for(let i=0;i<10;i++){
+    const x = rnd(500, MAP_W-500), y = rnd(800, MAP_H-220);
+    const quest = makeUniqueQuest(i);
+    state.npcs.push({ id:i, name: names[i%names.length], x, y, r: 28, color: colors[i%colors.length], dialog: makeDialog(names[i%names.length], quest), dialogStep:0, talking:false, talkTimer:0, quest:quest, questState:'idle' });
+  }
+  // shells (beach)
+  for(let i=0;i<24;i++){
+    state.shells.push({ id:i, x: 1800 + rnd(10,880), y: 700 + rnd(10,300), size: 7 + rnd(0,8), rot:rnd(0,Math.PI*2), taken:false });
+  }
+  // global quest
+  state.quests.push({ id:'g1', title:'Kumpulkan Kerang (Global)', desc:'Kumpulkan 8 kerang di pantai.', target:8, progress:0, complete:false });
+  updateQuestLog();
+}
+function makeUniqueQuest(i){
+  const id='npcq'+i; const type = i%5;
+  if(type===0) return { id,type:'collect', title:'Cari 3 Kerang', target:3, progress:0, complete:false, reward:50 };
+  if(type===1) return { id,type:'visit', title:'Kunjungi Bukit', x: hill.x + rnd(-80,80), y: hill.y, complete:false, reward:40 };
+  if(type===2) return { id,type:'talk', title:'Sapa Temanmu', targetNPC:(i+2)%10, complete:false, reward:30 };
+  if(type===3) return { id,type:'deliver', title:'Kirim Pesan', targetNPC:(i+3)%10, complete:false, reward:45 };
+  return { id,type:'collect', title:'Cari 5 Kerang', target:5, progress:0, complete:false, reward:70 };
+}
+
+// Quest log DOM update
+function updateQuestLog(){
+  const qlist = document.getElementById('qlist'); qlist.innerHTML = '';
+  for(const q of state.quests){
+    const el = document.createElement('div'); el.style.padding='6px 0';
+    el.innerHTML = `<strong>${q.title}</strong><div style="font-size:12px;color:#ddd">${q.progress||0}/${q.target||'--'} — ${q.complete?'<span style="color:#9f8">Selesai</span>':'Berlangsung'}</div>`;
+    qlist.appendChild(el);
+  }
+}
+
+// Input handling
+window.addEventListener('keydown', e=>{ state.keys[e.key.toLowerCase()] = true; if(e.key===' ') e.preventDefault(); });
+window.addEventListener('keyup', e=>{ state.keys[e.key.toLowerCase()] = false; });
+
+// Interact (space or tap)
+function handleInteract(){ if(!activeNPC) return; openDialog(activeNPC); }
+canvas.addEventListener('click', e=>{ // if dialog visible, let DOM handle clicks; else interact
+  const dialogVisible = document.getElementById('dialogContainer').style.display !== 'none';
+  if(dialogVisible) return;
+  handleInteract();
+});
+canvas.addEventListener('touchstart', e=>{ handleInteract(); });
+
+// Active NPC detection
+let activeNPC = null;
+
+// Simple beep for feedback
+function shortBeep(freq=900, t=0.06){ try{ shortBeepCore(freq,t);}catch(e){} }
+function shortBeepCore(freq=900, t=0.06){
+  if(!window.AudioContext && !window.webkitAudioContext) return;
+  if(!window.__pulau_audio){ window.__pulau_audio = new (window.AudioContext||window.webkitAudioContext)(); }
+  const ac = window.__pulau_audio;
+  const o = ac.createOscillator();
+  const g = ac.createGain();
+  o.type = 'sine'; o.frequency.value = freq;
+  g.gain.value = 0.0001;
+  o.connect(g); g.connect(ac.destination);
+  const now = ac.currentTime;
+  g.gain.linearRampToValueAtTime(0.12, now+0.005);
+  g.gain.exponentialRampToValueAtTime(0.0001, now + t);
+  o.start(); o.stop(now + t + 0.02);
+}
+
+// Update loop
+let lastTs = performance.now();
+function update(dt){
+  // movement
+  let ix=0, iy=0;
+  if(state.keys['arrowup']||state.keys['w']) iy -= 1;
+  if(state.keys['arrowdown']||state.keys['s']) iy += 1;
+  if(state.keys['arrowleft']||state.keys['a']) ix -= 1;
+  if(state.keys['arrowright']||state.keys['d']) ix += 1;
+  ix += joyVec.x; iy += joyVec.y; if(ix!==0||iy!==0){ const L=Math.hypot(ix,iy); ix/=L; iy/=L; }
+  player.x += ix * player.speed * dt; player.y += iy * player.speed * dt;
+  // clamp
+  player.x = Math.max(player.r+10, Math.min(MAP_W-player.r-10, player.x));
+  player.y = Math.max(player.r+10, Math.min(MAP_H-player.r-10, player.y));
+  // camera smoothing
+  camera.x += (player.x - camera.x - V_W/2) * 0.08;
+  camera.y += (player.y - camera.y - V_H/2) * 0.08;
+  camera.x = Math.max(0, Math.min(MAP_W - V_W, camera.x));
+  camera.y = Math.max(0, Math.min(MAP_H - V_H, camera.y));
+  // NPC idle move + detect active NPC
+  activeNPC = null; let minD = Infinity;
+  for(const npc of state.npcs){
+    npc.x += Math.cos((Date.now()*0.0005)+npc.id)*0.04;
+    npc.y += Math.sin((Date.now()*0.0006)+npc.id)*0.035;
+    const d = Math.hypot(player.x - npc.x, player.y - npc.y);
+    if(d < 160 && d < minD){ activeNPC = npc; minD = d; }
+    if(npc.talkTimer > 0) npc.talkTimer = Math.max(0, npc.talkTimer - 1);
+  }
+  // collect shells
+  for(const s of state.shells){
+    if(!s.taken){
+      const d = Math.hypot(player.x - s.x, player.y - s.y);
+      if(d < player.r + s.size + 6){
+        s.taken = true; state.shellsCollected++; state.score += 18; spawnPickup(s.x, s.y); shortBeepCore(1200,0.04);
+        // update global quest
+        const g = state.quests.find(q=>q.id==='g1'); if(g && !g.complete){ g.progress++; if(g.progress >= g.target){ g.complete = true; state.score += 140; showTemporaryMsg('Quest selesai: '+g.title); } updateQuestLog(); }
+        // update NPC quests that require collect
+        for(const npc of state.npcs){
+          const q = npc.quest;
+          if(q && q.type === 'collect' && !q.complete){
+            q.progress = (q.progress||0) + 1;
+            if(q.progress >= q.target){ q.complete = true; state.score += q.reward||50; showTemporaryMsg('Quest NPC selesai: '+q.title); }
+          }
+        }
+      }
+    }
+    s.rot += 0.02;
+  }
+  // particles
+  for(let i=state.particles.length-1;i>=0;i--){
+    const p = state.particles[i];
+    p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 80 * dt; p.life -= dt;
+    if(p.life <= 0) state.particles.splice(i,1);
+  }
+  // update HUD
+  document.getElementById('score').textContent = 'Skor: ' + Math.floor(state.score);
+  document.getElementById('shellsCount').textContent = 'Kerang: ' + state.shellsCollected + '/' + state.shells.length;
+  document.getElementById('hint').textContent = 'Area: ' + areaForY(player.y);
+}
+
+// Render
+function render(){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  ctx.save(); ctx.translate(-camera.x, -camera.y);
+  // sky & sea
+  ctx.fillStyle = '#aee6ff'; ctx.fillRect(camera.x, camera.y, V_W, V_H + 200);
+  ctx.fillStyle = 'rgba(58,160,214,0.45)'; ctx.fillRect(0, camera.y, MAP_W, Math.max(120, 0.2*MAP_H));
+  // island ground
+  ctx.save(); ctx.beginPath(); ctx.ellipse(MAP_W/2, MAP_H*0.62, MAP_W*0.44, MAP_H*0.22, 0, 0, Math.PI*2); ctx.clip();
+  ctx.fillStyle = '#3fb24a'; ctx.fillRect(0, MAP_H*0.45, MAP_W, MAP_H);
+  ctx.restore();
+  // trees
+  for(const t of trees){
+    drawRect(t.x - 6, t.y, 12, t.trunkH, '#6b3f1a');
+    drawTriangle(t.x, t.y - 10, 36, 28, '#2ecc71');
+    drawTriangle(t.x, t.y - 30, 28, 22, '#28b96f');
+  }
+  // hill
+  drawTriangle(hill.x, hill.y, hill.w, hill.h, '#2c7a3a');
+  // beach
+  ctx.fillStyle = '#f7d794'; ctx.fillRect(beach.x, beach.y, beach.w, beach.h);
+  // waves
+  const waveBase = performance.now()*0.002;
+  for(let i=0;i<Math.ceil(beach.w/40);i++){
+    const wx = beach.x + i*40 + 10;
+    const wy = beach.y - 18 + Math.sin(waveBase + i*0.4)*8;
+    drawCircle(wx, wy, 18, '#6ec6ff');
+  }
+  // shells
+  for(const s of state.shells) if(!s.taken) drawDiamond(s.x, s.y, s.size, '#fff1a8', s.rot);
+  // NPCs
+  for(const n of state.npcs){
+    drawCircle(n.x, n.y, n.r, n.color);
+    ctx.fillStyle = '#fff'; ctx.font = Math.max(12, Math.floor(n.r/2)) + 'px monospace';
+    ctx.fillText(n.name, n.x - n.r, n.y - n.r - 6);
+    if(n.talkTimer > 0){
+      roundRect(ctx, n.x - 110, n.y - n.r - 54, 220, 36, 8, 'rgba(0,0,0,0.6)');
+      ctx.fillStyle = '#fff'; ctx.font = '12px monospace';
+      ctx.fillText(n.dialog[n.dialogStep].text.slice(0,40), n.x - 100, n.y - n.r - 30);
+    }
+  }
+  // player
+  ctx.save(); ctx.beginPath(); ctx.ellipse(player.x, player.y + 12, player.r * 1.2, player.r * 0.5, 0, 0, Math.PI*2); ctx.fillStyle = 'rgba(0,0,0,0.18)'; ctx.fill(); ctx.restore();
+  drawCircle(player.x, player.y, player.r, '#8b50ff'); ctx.fillStyle='#fff'; ctx.font='14px monospace'; ctx.fillText(player.name, player.x - player.r, player.y - player.r - 6);
+  // particles
+  for(const p of state.particles){ ctx.globalAlpha = Math.max(0, p.life); drawCircle(p.x, p.y, p.size, p.color || '#fff'); ctx.globalAlpha=1; }
+  // exit gate if any quest complete (example)
+  const gq = state.quests.find(q=>q.id==='g1'); if(gq && gq.complete){ drawRect(MAP_W - 120, MAP_H*0.55 - 60, 64, 140, '#b38b2c',8); drawCircle(MAP_W - 96, MAP_H*0.55 - 10, 6, '#000'); }
+  ctx.restore();
+  renderMinimap();
+}
+function renderMinimap(){
+  const mm = miniCanvas; const mw = mm.width / DPR, mh = mm.height / DPR;
+  mctx.setTransform(DPR,0,0,DPR,0,0); mctx.clearRect(0,0,mw,mh); mctx.fillStyle='rgba(0,0,0,0.12)'; mctx.fillRect(0,0,mw,mh);
+  const sx = mw / MAP_W, sy = mh / MAP_H;
+  // shells
+  for(const s of state.shells) if(!s.taken){ mctx.fillStyle='#fff1a8'; mctx.fillRect(s.x*sx-1.5, s.y*sy-1.5, 3,3); }
+  // npcs
+  for(const n of state.npcs){ mctx.fillStyle = n.color; mctx.beginPath(); mctx.arc(n.x*sx, n.y*sy, 3,0,Math.PI*2); mctx.fill(); }
+  // player
+  mctx.fillStyle = '#8b50ff'; mctx.beginPath(); mctx.arc(player.x*sx, player.y*sy, 4,0,Math.PI*2); mctx.fill();
+}
+
+// Update quest log
+function updateQuestLog(){
+  const qlist = document.getElementById('qlist'); qlist.innerHTML = '';
+  for(const q of state.quests){
+    const el = document.createElement('div'); el.style.padding='6px 0';
+    el.innerHTML = `<strong>${q.title}</strong><div style="font-size:12px;color:#ddd">${q.progress||0}/${q.target||'--'} — ${q.complete?'<span style="color:#9f8">Selesai</span>':'Berlangsung'}</div>`;
+    qlist.appendChild(el);
+  }
+}
+
+// temporary HUD message
+function showTemporaryMsg(t){ const el=document.getElementById('msg'); el.textContent = t; setTimeout(()=>{ el.textContent='Dekat NPC tekan [Space] / tap untuk ngobrol'; }, 3000); }
+
+// Keyboard space opens dialog if near NPC
+window.addEventListener('keydown', e=>{ if(e.key===' '){ if(activeNPC) openDialog(activeNPC); } });
+
+// Dialog close by clicking outside or option-hidden handled in DOM
+document.addEventListener('click', (e)=>{
+  const container = document.getElementById('dialogContainer');
+  if(container.style.display === 'none') return;
+  const rect = container.getBoundingClientRect();
+  if(e.clientY < rect.top || e.clientY > rect.bottom || e.clientX < rect.left || e.clientX > rect.right){
+    container.style.display = 'none';
+  }
+});
+
+// Main loop
+let last = performance.now();
+function loop(ts){
+  const dt = Math.min(0.05, (ts - last) / 1000);
+  last = ts;
+  update(dt);
+  render();
+  requestAnimationFrame(loop);
+}
+
+// Init
+setupWorld();
+updateQuestLog();
+loop(performance.now());
+
+// Expose for quick tweaking
+window._state = state; window._player = player; window._setup = setupWorld;
+
+</script>
+</body>
+</html>
